@@ -1448,8 +1448,36 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
     if risk_is_high:
         return STATE_HIGH_RISK
 
-    if risk_score >= RISK_EARLY_WARNING and \
-            (persistence_seconds >= MIN_EARLY_WARNING_SECONDS or instant_prediction):
+    # ===== 慢速失衡独立通道 =====
+    slow_total = (details or {}).get("slow_trend_total", 0) or 0
+    hip_trend = (details or {}).get("hip_drop_trend", 0) or 0
+    knee_trend = (details or {}).get("knee_bend_trend", 0) or 0
+    current_ratio = (details or {}).get("current_ratio", 0) or 0
+
+    # 坐下/弯腰保护：膝弯明显但躯干角度不大、身体未横向化时，不单独走慢速通道
+    is_sit_or_bend = (
+        knee_trend >= SLOW_KNEE_BEND_MIN and
+        current_angle < 25 and
+        current_ratio < 0.65
+    )
+
+    slow_early = (
+        slow_total >= 18.0 and
+        persistence_seconds >= MIN_EARLY_WARNING_SECONDS and
+        (hip_trend >= SLOW_HIP_DROP_MIN or knee_trend >= SLOW_KNEE_BEND_MIN) and
+        not is_sit_or_bend
+    )
+
+    if slow_early:
+        if details is not None:
+            details["slow_early_triggered"] = True
+        return STATE_EARLY_WARNING
+    
+    fast_early = (risk_score >= RISK_EARLY_WARNING and
+                  (persistence_seconds >= MIN_EARLY_WARNING_SECONDS or instant_prediction))
+    if details is not None:
+        details["fast_early_triggered"] = fast_early
+    if fast_early:
         return STATE_EARLY_WARNING
 
     if baseline and baseline.ready and getattr(baseline, "valid", True):
@@ -1722,6 +1750,8 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
 
     instant_score, instant_state = predict_fall_instant(frame_data, prev_frame_data, near_furniture)
     risk_score, details = compute_risk_score(analyzer, baseline)
+    details["instant_score"] = round(float(instant_score), 1)
+    details["instant_state"] = instant_state
 
     strong_instant = instant_score >= RISK_HIGH_RISK
     strong_trend = risk_score >= RISK_HIGH_RISK
