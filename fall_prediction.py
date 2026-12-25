@@ -1379,24 +1379,36 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
     current_angle = analyzer.get_current_angle() or 0
     now = analyzer._now_fn() if analyzer._now_fn else time.time()
 
+    # ===== 1. 危险特征统计 =====
     danger_feature_count = 0
+
     if details and details.get("angle_velocity_risk", 0) >= WEIGHT_ANGLE_VEL * 0.5:
         danger_feature_count += 1
+
     if details and details.get("center_y_velocity_risk", 0) >= WEIGHT_CENTER_VEL * 0.5:
         danger_feature_count += 1
+
     if details and details.get("ratio_velocity_risk", 0) >= WEIGHT_RATIO_VEL * 0.5:
         danger_feature_count += 1
 
-    risk_is_high = (risk_score >= RISK_HIGH_RISK
-                    and persistence_seconds >= MIN_HIGH_RISK_SECONDS
-                    and danger_feature_count >= 2)
+    risk_is_high = (
+        risk_score >= RISK_HIGH_RISK
+        and persistence_seconds >= MIN_HIGH_RISK_SECONDS
+        and danger_feature_count >= 2
+    )
 
+    # ===== 2. 落地确认 =====
     landing_pose_candidate = _check_landing_confirmed(analyzer, baseline)
     absolute_posture_risk = (details or {}).get("absolute_posture_risk", 0)
+
     landing_confirmed = bool(
-        landing_pose_candidate and
-        (risk_score >= RISK_ABNORMAL or absolute_posture_risk >= 45)
+        landing_pose_candidate
+        and (
+            risk_score >= RISK_ABNORMAL
+            or absolute_posture_risk >= 45
+        )
     )
+
     if details is not None:
         details["landing_pose_candidate"] = landing_pose_candidate
         details["landing_confirmed"] = landing_confirmed
@@ -1406,101 +1418,201 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
         analyzer.landing_locked = True
         analyzer.landing_recovery_since = None
 
+    # ===== 3. 落地锁定与恢复 =====
     if getattr(analyzer, "landing_locked", False):
         now_ts = analyzer._now_fn() if analyzer._now_fn else time.time()
-        recent = [f for f in analyzer.buffer if now_ts - f.timestamp <= 0.5]
-        valid = [f for f in recent if f.person_detected and f.angle is not None and f.body_ratio is not None]
+
+        recent = [
+            f for f in analyzer.buffer
+            if now_ts - f.timestamp <= 0.5
+        ]
+
+        valid = [
+            f for f in recent
+            if f.person_detected
+            and f.angle is not None
+            and f.body_ratio is not None
+        ]
+
         upright_count = 0
-        baseline_valid = bool(baseline and baseline.ready and getattr(baseline, "valid", True))
+        baseline_valid = bool(
+            baseline
+            and baseline.ready
+            and getattr(baseline, "valid", True)
+        )
+
         for f in valid:
             ok = f.angle <= 35 and f.body_ratio < 0.70
+
             if ok and f.center_y is not None:
                 if baseline_valid:
                     ok = f.center_y <= baseline.baseline_center_y + 0.15
                 else:
                     ok = f.center_y < 0.68
+
             if ok:
                 upright_count += 1
-        is_upright_now = len(valid) >= 2 and upright_count > len(valid) / 2
+
+        is_upright_now = (
+            len(valid) >= 2
+            and upright_count > len(valid) / 2
+        )
+
         if is_upright_now:
             if getattr(analyzer, "landing_recovery_since", None) is None:
                 analyzer.landing_recovery_since = now_ts
+
             elif now_ts - analyzer.landing_recovery_since >= 2.0:
                 analyzer.landing_locked = False
                 analyzer.landing_recovery_since = None
+                analyzer.low_risk_since = None
                 return STATE_RECOVERED
         else:
             analyzer.landing_recovery_since = None
+
         if getattr(analyzer, "landing_locked", False):
             return STATE_HIGH_RISK
 
-    if current_state in (STATE_EARLY_WARNING, STATE_HIGH_RISK, STATE_ABNORMAL):
+    # ===== 4. 原有预警恢复判断 =====
+    if current_state in (
+        STATE_EARLY_WARNING,
+        STATE_HIGH_RISK,
+        STATE_ABNORMAL
+    ):
         if warning_report:
             angle_drop = warning_report.peak_angle - current_angle
-            if angle_drop > RECOVERY_ANGLE_DELTA and current_angle < warning_report.peak_angle * 0.6:
+
+            if (
+                angle_drop > RECOVERY_ANGLE_DELTA
+                and current_angle < warning_report.peak_angle * 0.6
+            ):
                 elapsed = now - warning_report.trigger_time
+
                 if elapsed <= RECOVERY_SECONDS:
+                    analyzer.low_risk_since = None
                     return STATE_RECOVERED
+
+                analyzer.low_risk_since = None
                 return STATE_NORMAL
 
-    if landing_confirmed:
-        return STATE_HIGH_RISK
-    if risk_is_high:
+    # ===== 5. 高风险判断 =====
+    if landing_confirmed or risk_is_high:
+        analyzer.low_risk_since = None
         return STATE_HIGH_RISK
 
-    # ===== 慢速失衡独立通道 =====
+    # 高风险状态增加短暂保持，避免单帧波动导致突然降级
+    if current_state == STATE_HIGH_RISK:
+        now_ts = analyzer._now_fn() if analyzer._now_fn else time.time()
+
+        if getattr(analyzer, "low_risk_since", None) is None:
+            analyzer.low_risk_since = now_ts
+
+        if now_ts - analyzer.low_risk_since < 1.0:
+            return STATE_HIGH_RISK
+
+        # 持续低风险后，先降为提前预警，不直接跳到正常
+        analyzer.low_risk_since = None
+        return STATE_EARLY_WARNING
+
+    # ===== 6. 慢速失衡独立通道 =====
     slow_total = (details or {}).get("slow_trend_total", 0) or 0
     hip_trend = (details or {}).get("hip_drop_trend", 0) or 0
     knee_trend = (details or {}).get("knee_bend_trend", 0) or 0
     current_ratio = (details or {}).get("current_ratio", 0) or 0
 
-    # 坐下/弯腰保护：膝弯明显但躯干角度不大、身体未横向化时，不单独走慢速通道
+    # 坐下/弯腰保护
     is_sit_or_bend = (
-        knee_trend >= SLOW_KNEE_BEND_MIN and
-        current_angle < 25 and
-        current_ratio < 0.65
+        knee_trend >= SLOW_KNEE_BEND_MIN
+        and current_angle < 25
+        and current_ratio < 0.65
     )
 
     slow_early = (
-        slow_total >= 18.0 and
-        persistence_seconds >= MIN_EARLY_WARNING_SECONDS and
-        (hip_trend >= SLOW_HIP_DROP_MIN or knee_trend >= SLOW_KNEE_BEND_MIN) and
-        not is_sit_or_bend
+        slow_total >= 18.0
+        and persistence_seconds >= MIN_EARLY_WARNING_SECONDS
+        and (
+            hip_trend >= SLOW_HIP_DROP_MIN
+            or knee_trend >= SLOW_KNEE_BEND_MIN
+        )
+        and not is_sit_or_bend
     )
 
+    if details is not None:
+        details["slow_early_triggered"] = slow_early
+
     if slow_early:
-        if details is not None:
-            details["slow_early_triggered"] = True
+        analyzer.low_risk_since = None
         return STATE_EARLY_WARNING
-    
-    fast_early = (risk_score >= RISK_EARLY_WARNING and
-                  (persistence_seconds >= MIN_EARLY_WARNING_SECONDS or instant_prediction))
+
+    # ===== 7. 快速姿态预警通道 =====
+    fast_early = (
+        risk_score >= RISK_EARLY_WARNING
+        and (
+            persistence_seconds >= MIN_EARLY_WARNING_SECONDS
+            or instant_prediction
+        )
+    )
+
     if details is not None:
         details["fast_early_triggered"] = fast_early
+
     if fast_early:
+        analyzer.low_risk_since = None
         return STATE_EARLY_WARNING
 
-    if baseline and baseline.ready and getattr(baseline, "valid", True):
-        latest_angle = analyzer.get_current_angle()
-        if latest_angle is not None:
-            angle_offset = abs(latest_angle - baseline.baseline_angle)
-            if latest_angle >= 25 or (angle_offset >= 20 and persistence_seconds >= 0.5):
-                return STATE_ABNORMAL
-
-    if risk_score >= RISK_ABNORMAL and \
-            (persistence_seconds >= MIN_ABNORMAL_SECONDS or instant_prediction):
-        return STATE_ABNORMAL
-
-    if current_state in (STATE_EARLY_WARNING, STATE_HIGH_RISK, STATE_ABNORMAL):
+    # ===== 8. 提前预警状态保持 =====
+    # 避免慢速/快速预警条件短暂消失时，
+    # 状态立即从提前预警跳回异常或正常。
+    if current_state == STATE_EARLY_WARNING:
         now_ts = analyzer._now_fn() if analyzer._now_fn else time.time()
+
         if getattr(analyzer, "low_risk_since", None) is None:
             analyzer.low_risk_since = now_ts
-        if now_ts - analyzer.low_risk_since >= 1.0:
-            analyzer.low_risk_since = None
-            return STATE_NORMAL
-        return current_state
-    else:
+
+        if now_ts - analyzer.low_risk_since < 1.0:
+            return STATE_EARLY_WARNING
+
         analyzer.low_risk_since = None
+
+    # ===== 9. 普通异常判断 =====
+    if baseline and baseline.ready and getattr(baseline, "valid", True):
+        latest_angle = analyzer.get_current_angle()
+
+        if latest_angle is not None:
+            angle_offset = abs(latest_angle - baseline.baseline_angle)
+
+            if (
+                latest_angle >= 25
+                or (
+                    angle_offset >= 20
+                    and persistence_seconds >= 0.5
+                )
+            ):
+                return STATE_ABNORMAL
+
+    if (
+        risk_score >= RISK_ABNORMAL
+        and (
+            persistence_seconds >= MIN_ABNORMAL_SECONDS
+            or instant_prediction
+        )
+    ):
+        return STATE_ABNORMAL
+
+    # ===== 10. 普通异常状态恢复 =====
+    if current_state == STATE_ABNORMAL:
+        now_ts = analyzer._now_fn() if analyzer._now_fn else time.time()
+
+        if getattr(analyzer, "low_risk_since", None) is None:
+            analyzer.low_risk_since = now_ts
+
+        if now_ts - analyzer.low_risk_since < 1.0:
+            return STATE_ABNORMAL
+
+        analyzer.low_risk_since = None
+        return STATE_NORMAL
+
+    analyzer.low_risk_since = None
     return STATE_NORMAL
 
 
