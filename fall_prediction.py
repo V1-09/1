@@ -535,6 +535,12 @@ class WarningReport:
             "center_y_vel": details.get("center_y_velocity", 0),
             "ratio_vel": details.get("ratio_velocity", 0),
             "persistence": details.get("persistence", 0),
+            "hip_drop_trend": details.get("hip_drop_trend", 0),
+            "knee_bend_trend": details.get("knee_bend_trend", 0),
+            "slow_hip_risk": details.get("slow_hip_risk", 0),
+            "slow_knee_risk": details.get("slow_knee_risk", 0),
+            "slow_combo_bonus": details.get("slow_combo_bonus", 0),
+            "gait_raw": details.get("gait_evidence", {}).get("raw", 0),
         })
         self.recovered = False
         self.recovery_time = None
@@ -550,6 +556,12 @@ class WarningReport:
             "center_y_vel": details.get("center_y_velocity", 0),
             "ratio_vel": details.get("ratio_velocity", 0),
             "persistence": details.get("persistence", 0),
+            "hip_drop_trend": details.get("hip_drop_trend", 0),
+            "knee_bend_trend": details.get("knee_bend_trend", 0),
+            "slow_hip_risk": details.get("slow_hip_risk", 0),
+            "slow_knee_risk": details.get("slow_knee_risk", 0),
+            "slow_combo_bonus": details.get("slow_combo_bonus", 0),
+            "gait_raw": details.get("gait_evidence", {}).get("raw", 0),
         })
         if angle is not None and angle > self.peak_angle:
             self.peak_angle = angle
@@ -589,6 +601,25 @@ class WarningReport:
             reasons.append(f"身体横向化加速（{peak['ratio_vel']:.2f}/s）")
         if peak["persistence"] >= MIN_PERSISTENCE_FRAMES:
             reasons.append(f"连续{peak['persistence']}帧异常趋势")
+
+        # 慢速趋势原因
+        hip_trend_peak = max(t["hip_drop_trend"] for t in self.timeline)
+        knee_trend_peak = max(t["knee_bend_trend"] for t in self.timeline)
+        slow_hip_peak = max(t["slow_hip_risk"] for t in self.timeline)
+        slow_knee_peak = max(t["slow_knee_risk"] for t in self.timeline)
+        slow_combo_peak = max(t["slow_combo_bonus"] for t in self.timeline)
+
+        if hip_trend_peak >= SLOW_HIP_DROP_MIN and slow_hip_peak > 0:
+            reasons.append(f"髋部持续下降（趋势{hip_trend_peak:.2f}，慢速分{slow_hip_peak:.0f}）")
+        if knee_trend_peak >= SLOW_KNEE_BEND_MIN and slow_knee_peak > 0:
+            reasons.append(f"膝角持续减小（趋势{knee_trend_peak:.0f}°，慢速分{slow_knee_peak:.0f}）")
+        if slow_combo_peak > 0:
+            reasons.append(f"髋降与屈膝同时出现（组合分{slow_combo_peak:.0f}）")
+
+        gait_peak = max(t["gait_raw"] for t in self.timeline)
+        if gait_peak >= 30:
+            reasons.append(f"步态不稳（辅助证据{gait_peak:.0f}，不作为跌倒确认）")
+
         if not reasons:
             reasons.append(f"风险评分{self.peak_risk:.0f}超过阈值")
         return "，".join(reasons)
@@ -1070,6 +1101,9 @@ class TrendAnalyzer:
         recent = self._trend_window("center_y")
         if len(recent) < 6:
             return 0.0
+        # 有效窗口至少覆盖 0.8 秒，避免快速动作/关键点跳动被当成慢速趋势
+        if recent[-1].timestamp - recent[0].timestamp < 0.8:
+            return 0.0
         n = len(recent)
         third = max(2, n // 3)
         front = sorted(f.center_y for f in recent[:third])
@@ -1127,8 +1161,6 @@ def calculate_posture_risk(analyzer, baseline):
         duration = recent[-1].timestamp - recent[0].timestamp
         posture_duration_risk = min(100.0, duration / 1.5 * 100.0)
     raw = hip_drop_risk * 0.4 + knee_bend_risk * 0.35 + posture_duration_risk * 0.25
-    if hip_drop_risk <= 0 and knee_bend_risk <= 0:
-        raw *= 0.3
     return min(100.0, max(0.0, raw))
 
 
