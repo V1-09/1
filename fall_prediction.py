@@ -920,10 +920,9 @@ def predict_fall_instant(curr_data, prev_data, sit_lie_furniture=False):
     if ratio_velocity > INSTANT_RATIO_VEL:
         risk_raw += 15
 
-    risk_score = risk_raw
-    if sit_lie_furniture:
-        risk_score *= FURNITURE_RISK_DISCOUNT
-    risk_score = min(risk_score, 90)
+    # 瞬时风险不在这里进行家具折扣。
+    # 家具折扣统一由 process_frame 中的正常坐卧判断控制。
+    risk_score = min(risk_raw, 90)
     risk_raw = min(risk_raw, 90)
 
     if risk_score >= RISK_EARLY_WARNING:
