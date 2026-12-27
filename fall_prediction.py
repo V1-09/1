@@ -1725,6 +1725,8 @@ def _to_native(obj):
         return {k: _to_native(v) for k, v in obj.items()}
     elif isinstance(obj, list):
         return [_to_native(v) for v in obj]
+    elif isinstance(obj, np.bool_):
+        return bool(obj)
     elif isinstance(obj, (np.floating, np.integer)):
         return obj.item()
     elif isinstance(obj, np.ndarray):
