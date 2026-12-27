@@ -913,6 +913,13 @@ def predict_fall_instant(curr_data, prev_data, sit_lie_furniture=False):
     center_y_drop_speed = (curr_data.center_y - prev_data.center_y) / dt
     ratio_velocity = (curr_data.body_ratio - prev_data.body_ratio) / dt
 
+    # 保存瞬时预测的原始速度，供测试日志使用
+    instant_debug = {
+        "instant_angle_velocity": round(angle_velocity, 3),
+        "instant_center_y_drop_speed": round(center_y_drop_speed, 3),
+        "instant_ratio_velocity": round(ratio_velocity, 3),
+    }
+
     risk_raw = 0
     if angle_velocity > INSTANT_ANGLE_VEL:
         risk_raw += 40
@@ -927,8 +934,9 @@ def predict_fall_instant(curr_data, prev_data, sit_lie_furniture=False):
     risk_raw = min(risk_raw, 90)
 
     if risk_score >= RISK_EARLY_WARNING:
-        return risk_raw, risk_score, STATE_EARLY_WARNING
-    return risk_raw, risk_score, STATE_NORMAL
+        return risk_raw, risk_score, STATE_EARLY_WARNING, instant_debug
+
+    return risk_raw, risk_score, STATE_NORMAL, instant_debug
 
 
 class TrendAnalyzer:
