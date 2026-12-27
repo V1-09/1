@@ -1967,11 +1967,13 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
     result0 = results[0] if results else None
 
     if result0 is not None:
-        person_count = len(result0.boxes) if result0.boxes is not None else 0
-        if person_count >= 2:
-            target_idx = select_most_abnormal_person(result0, frame_h)
-        else:
-            target_idx = select_person_index(result0, frame_h, previous_box=getattr(analyzer, "target_box", None))
+        # 无论单人还是多人场景，都优先沿用上一帧目标框进行连续性匹配。
+        # 多人场景不再每帧重新挑选“最异常的人”，避免把不同人的动作拼接进同一条时序。
+        target_idx = select_person_index(
+            result0,
+            frame_h,
+            previous_box=getattr(analyzer, "target_box", None)
+        )
         if target_idx is not None:
             kpts, box = extract_keypoints(result0, frame_h, target_idx)
             if kpts is None:
