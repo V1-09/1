@@ -898,16 +898,16 @@ class FurnitureDetector:
 
 def predict_fall_instant(curr_data, prev_data, sit_lie_furniture=False):
     if prev_data is None or not prev_data.person_detected:
-        return 0, 0, STATE_NORMAL
+        return 0, 0, STATE_NORMAL, {}
     dt = curr_data.timestamp - prev_data.timestamp
     if dt <= 0:
-        return 0, 0, STATE_NORMAL
+        return 0, 0, STATE_NORMAL, {}
     if any(v is None for v in (
         curr_data.angle, prev_data.angle,
         curr_data.center_y, prev_data.center_y,
         curr_data.body_ratio, prev_data.body_ratio
     )):
-        return 0, 0, STATE_NORMAL
+        return 0, 0, STATE_NORMAL, {}
 
     angle_velocity = abs(curr_data.angle - prev_data.angle) / dt
     center_y_drop_speed = (curr_data.center_y - prev_data.center_y) / dt
@@ -1989,13 +1989,15 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
 
     # 只有命中 chair/sofa/couch/bed 时，瞬时预判才折扣；
     # dining table 等不参与折扣。
-    instant_score_raw, instant_score, instant_state = predict_fall_instant(
+    instant_score_raw, instant_score, instant_state, instant_debug = predict_fall_instant(
         frame_data, prev_frame_data, sit_lie_furniture=sit_lie_furniture
     )
     risk_score, details = compute_risk_score(analyzer, baseline)
+    
     details["instant_score"] = round(float(instant_score), 1)
     details["instant_score_raw"] = round(float(instant_score_raw), 1)
     details["instant_state"] = instant_state
+    details.update(instant_debug)
     details["furniture_categories"] = sorted(near_furniture_categories)
 
     strong_instant = instant_score_raw >= RISK_HIGH_RISK
