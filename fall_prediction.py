@@ -1906,9 +1906,12 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
     if person_box and furniture is not None:
         near_furniture_categories = furniture.near_categories(person_box, frame)
 
-        # 家具检测刷新失败时，清空历史安全记录，禁止旧记录继续触发折扣
+        # 家具检测刷新失败时，清空历史安全记录
         if not furniture.last_refresh_ok:
             analyzer.furniture_sit_history.clear()
+    else:
+        # 家具检测器不可用或人体框无效时，清空历史安全记录
+        analyzer.furniture_sit_history.clear()
 
     near_furniture = bool(near_furniture_categories)
     sit_lie_furniture = bool(near_furniture_categories & SIT_LIE_FURNITURE_CLASSES)
