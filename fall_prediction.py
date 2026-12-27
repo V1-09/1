@@ -1625,6 +1625,11 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
         analyzer.low_risk_since = None
         return STATE_EARLY_WARNING
 
+    # ===== 正常坐下保护：解除普通异常和提前预警 =====
+    if is_sit_or_bend:
+        analyzer.low_risk_since = None
+        return STATE_NORMAL
+    
     # ===== 8. 提前预警状态保持 =====
     # 避免慢速/快速预警条件短暂消失时，
     # 状态立即从提前预警跳回异常或正常。
