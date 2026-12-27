@@ -94,6 +94,8 @@ def analyze_video(video_path, fps=30):
             "persistence": details.get("persistence", 0),
             "person_detected": details.get("person_lost") is False,
             "knee_angle": details.get("knee_angle"),
+            "left_knee_angle": details.get("left_knee_angle"),
+            "right_knee_angle": details.get("right_knee_angle"),
             "posture_risk": details.get("posture_risk"),
             "posture_risk_raw": details.get("posture_risk_raw"),
             "absolute_posture_risk": details.get("absolute_posture_risk"),

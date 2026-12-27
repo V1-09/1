@@ -1483,6 +1483,8 @@ def compute_risk_score(analyzer, baseline):
         "posture_and_slow": round(posture_risk + slow_trend_total, 1),
         "gait_evidence": gait_evidence,
         "knee_angle": round(analyzer.buffer[-1].knee_angle, 1) if analyzer.buffer and analyzer.buffer[-1].knee_angle is not None else None,
+        "left_knee_angle": round(analyzer.buffer[-1].left_knee_angle, 1) if analyzer.buffer and analyzer.buffer[-1].left_knee_angle is not None else None,
+        "right_knee_angle": round(analyzer.buffer[-1].right_knee_angle, 1) if analyzer.buffer and analyzer.buffer[-1].right_knee_angle is not None else None,
         "risk_raw": round(total, 1),
         "risk_smooth": round(smooth_risk, 1),
         "risk_peak_hold": round(analyzer.peak_risk_hold, 1),
