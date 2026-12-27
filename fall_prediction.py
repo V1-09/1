@@ -2070,6 +2070,17 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
         details, instant_prediction=instant_prediction
     )
 
+    print(
+        f"[STATE_TRACE] "
+        f"prev={prev_state} "
+        f"sit={details.get('is_sit_or_bend')} "
+        f"landing_locked={getattr(analyzer, 'landing_locked', False)} "
+        f"landing_confirmed={details.get('landing_confirmed')} "
+        f"risk_high={risk_score >= RISK_HIGH_RISK} "
+        f"risk={risk_score:.1f} "
+        f"state={state}"
+    )
+
     if state in (STATE_EARLY_WARNING, STATE_HIGH_RISK) and prev_state not in (STATE_EARLY_WARNING, STATE_HIGH_RISK):
         warning_report = WarningReport(state, timestamp, risk_score, details)
     elif state in (STATE_EARLY_WARNING, STATE_HIGH_RISK) and warning_report:
