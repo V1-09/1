@@ -1586,6 +1586,10 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
         and current_angle < 25
         and current_ratio < 0.65
     )
+    if details is not None:
+        details["is_sit_or_bend"] = is_sit_or_bend
+        details["has_seat_furniture"] = has_seat_furniture
+        details["normal_sit_pose"] = normal_sit_pose
 
     slow_early = (
         slow_total >= 18.0
@@ -2262,6 +2266,21 @@ def main():
             angle = details.get("current_angle", 0) if "current_angle" in details else 0
             marker = "→" if state_changed else " "
             print(f"{i+1:4d} {angle:6.1f} {risk_score:6.1f} {details.get('angle_velocity',0):8.1f} {details.get('center_y_velocity',0):8.3f} {details.get('ratio_velocity',0):8.3f} {details.get('persistence',0):4d} {marker} {STATE_LABELS[state]}")
+            if 65 <= i + 1 <= 145:
+                print(
+                    f"[诊断] 帧={i+1} "
+                    f"原始风险={details.get('risk_raw')} "
+                    f"峰值风险={details.get('risk_peak_hold')} "
+                    f"家具={details.get('furniture_categories')} "
+                    f"坐姿={details.get('normal_sit_pose')} "
+                    f"坐下保护={details.get('is_sit_or_bend')} "
+                    f"家具保护={details.get('furniture_discount_applied')} "
+                    f"安全比例={details.get('furniture_safe_ratio')} "
+                    f"髋趋势={details.get('hip_drop_trend')} "
+                    f"膝趋势={details.get('knee_bend_trend')} "
+                    f"慢速预警={details.get('slow_early_triggered')} "
+                    f"快速预警={details.get('fast_early_triggered')}"
+                )
             if args.show:
                 annotated = results[0].plot(conf=False, labels=False) if results else frame.copy()
                 if show_debug:
