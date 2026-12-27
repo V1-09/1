@@ -2074,6 +2074,7 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
         f"[STATE_TRACE] "
         f"prev={prev_state} "
         f"sit={details.get('is_sit_or_bend')} "
+        f"current_ratio={details.get('current_ratio')} "
         f"landing_locked={getattr(analyzer, 'landing_locked', False)} "
         f"landing_confirmed={details.get('landing_confirmed')} "
         f"risk_high={risk_score >= RISK_HIGH_RISK} "
