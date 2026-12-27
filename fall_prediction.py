@@ -415,7 +415,12 @@ KP_RIGHT_KNEE = 14
 KP_LEFT_ANKLE = 15
 KP_RIGHT_ANKLE = 16
 
+# 检测家具用：保留所有要检测的类别，方便调试看命中
 FURNITURE_CLASSES = {'bed', 'couch', 'sofa', 'chair', 'dining table'}
+
+# 允许作为正常坐卧证据的家具类别
+# dining table 不参与折扣：人伏案/在桌边前倾不应被当坐卧
+SIT_LIE_FURNITURE_CLASSES = {'chair', 'sofa', 'couch', 'bed'}
 FURNITURE_OVERLAP_THRESHOLD = 0.3
 FURNITURE_RISK_DISCOUNT = 0.2
 
@@ -856,13 +861,17 @@ class FurnitureDetector:
     def _refresh(self, frame):
         try:
             results = self.model(frame, verbose=False, conf=0.35)
-            boxes = []
+            items = []
             for r in results:
                 for box in r.boxes:
                     cls_id = int(box.cls.item()) if hasattr(box.cls, "item") else int(box.cls)
-                    if r.names.get(cls_id) in FURNITURE_CLASSES:
-                        boxes.append(box.xyxy[0].tolist())
-            self.furniture_boxes = boxes
+                    cls_name = r.names.get(cls_id)
+                    if cls_name in FURNITURE_CLASSES:
+                        items.append({
+                            "box": box.xyxy[0].tolist(),
+                            "cls": cls_name,
+                        })
+            self.furniture_boxes = items
             self.last_refresh_ok = True
         except Exception as exc:
             self.last_refresh_ok = False
@@ -870,12 +879,20 @@ class FurnitureDetector:
         finally:
             self.last_refresh_call = self.calls
 
-    def is_near(self, person_box, frame):
+    def near_categories(self, person_box, frame):
+        """返回与人体框重叠超过阈值的家具类别集合"""
         if self.calls - self.last_refresh_call >= self.interval:
             self._refresh(frame)
         self.calls += 1
-        return any(_iou(person_box, f_box) > FURNITURE_OVERLAP_THRESHOLD
-                   for f_box in self.furniture_boxes)
+        hit = set()
+        for item in self.furniture_boxes:
+            if _iou(person_box, item["box"]) > FURNITURE_OVERLAP_THRESHOLD:
+                hit.add(item["cls"])
+        return hit
+
+    def is_near(self, person_box, frame):
+        """保留兼容：仅判断是否有任意家具重叠"""
+        return bool(self.near_categories(person_box, frame))
 
 
 def predict_fall_instant(curr_data, prev_data, near_furniture=False):
@@ -1116,6 +1133,9 @@ class TrendAnalyzer:
         recent = self._trend_window("knee_angle")
         if len(recent) < 6:
             return 0.0
+        # 有效窗口至少覆盖 0.8 秒；不足时返回 0 表示数据无效，不是“没有弯曲趋势”
+        if recent[-1].timestamp - recent[0].timestamp < 0.8:
+            return 0.0
         n = len(recent)
         third = max(2, n // 3)
         front = sorted(f.knee_angle for f in recent[:third])
@@ -1262,6 +1282,17 @@ def compute_risk_score(analyzer, baseline):
     hip_drop_trend = analyzer.calc_hip_drop_trend()
     knee_bend_trend = analyzer.calc_knee_bend_trend()
 
+    hip_recent = analyzer._trend_window("center_y")
+    hip_window_valid = (
+        len(hip_recent) >= 6 and
+        hip_recent[-1].timestamp - hip_recent[0].timestamp >= 0.8
+    )
+    knee_recent = analyzer._trend_window("knee_angle")
+    knee_window_valid = (
+        len(knee_recent) >= 6 and
+        knee_recent[-1].timestamp - knee_recent[0].timestamp >= 0.8
+    )
+
     slow_hip_risk = 0.0
     if hip_drop_trend > SLOW_HIP_DROP_MIN:
         slow_hip_risk = min(
@@ -1271,10 +1302,7 @@ def compute_risk_score(analyzer, baseline):
         )
 
     slow_knee_risk = 0.0
-    # 趋势窗口跨度足够即可，不再依赖瞬时异常速度累计
-    knee_recent = analyzer._trend_window("knee_angle")
-    knee_window_span = (knee_recent[-1].timestamp - knee_recent[0].timestamp) if len(knee_recent) >= 2 else 0.0
-    if knee_bend_trend > SLOW_KNEE_BEND_MIN and knee_window_span >= 0.8:
+    if knee_bend_trend > SLOW_KNEE_BEND_MIN:
         slow_knee_risk = min(
             WEIGHT_SLOW_KNEE_BEND,
             (knee_bend_trend - SLOW_KNEE_BEND_MIN) /
@@ -1369,6 +1397,8 @@ def compute_risk_score(analyzer, baseline):
         "risk_smooth": round(smooth_risk, 1),
         "risk_peak_hold": round(analyzer.peak_risk_hold, 1),
         "total_risk": round(total, 1),
+        "hip_trend_valid": hip_window_valid,
+        "knee_trend_valid": knee_window_valid,
     }
     return effective_risk, details
 
@@ -1856,22 +1886,64 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
             "current_angle": None,
         }, results, warning_report, frame_data
 
-    near_furniture = False
+    near_furniture_categories = set()
     if person_box and furniture is not None:
-        near_furniture = furniture.is_near(person_box, frame)
+        near_furniture_categories = furniture.near_categories(person_box, frame)
+    near_furniture = bool(near_furniture_categories)
+    sit_lie_furniture = bool(near_furniture_categories & SIT_LIE_FURNITURE_CLASSES)
 
-    instant_score, instant_state = predict_fall_instant(frame_data, prev_frame_data, near_furniture)
+    # 只有命中 chair/sofa/couch/bed 时，瞬时预判才折扣；
+    # dining table 等不参与折扣。
+    instant_score, instant_state = predict_fall_instant(
+        frame_data, prev_frame_data, near_furniture=sit_lie_furniture
+    )
     risk_score, details = compute_risk_score(analyzer, baseline)
     details["instant_score"] = round(float(instant_score), 1)
     details["instant_state"] = instant_state
+    details["furniture_categories"] = sorted(near_furniture_categories)
 
     strong_instant = instant_score >= RISK_HIGH_RISK
     strong_trend = risk_score >= RISK_HIGH_RISK
     static_fall_evidence = details.get("absolute_posture_risk", 0) >= 45
     landing_evidence = _check_landing_confirmed(analyzer, baseline)
-    if near_furniture and not (strong_instant or strong_trend or static_fall_evidence or landing_evidence):
+
+    # 趋势必须“有效且低”，窗口不足不能当“没有趋势”
+    hip_trend_valid = details.get("hip_trend_valid", False)
+    knee_trend_valid = details.get("knee_trend_valid", False)
+    hip_trend = details.get("hip_drop_trend", 0) or 0
+    knee_trend = details.get("knee_bend_trend", 0) or 0
+    angle_vel = details.get("angle_velocity", 0) or 0
+    center_vel = details.get("center_y_velocity", 0) or 0
+    ratio_vel = details.get("ratio_velocity", 0) or 0
+
+    no_slow_trend = (
+        hip_trend_valid and hip_trend < SLOW_HIP_DROP_MIN and
+        knee_trend_valid and knee_trend < SLOW_KNEE_BEND_MIN
+    )
+    no_fast_trend = (
+        angle_vel < ANGLE_VEL_LOW and
+        center_vel < CENTER_Y_VEL_LOW and
+        ratio_vel < RATIO_VEL_LOW
+    )
+    no_alert_evidence = not (
+        landing_evidence or
+        static_fall_evidence
+    )
+
+    furniture_discount_applied = False
+    if (
+        sit_lie_furniture and
+        no_slow_trend and
+        no_fast_trend and
+        no_alert_evidence and
+        not strong_instant and
+        not strong_trend
+    ):
         risk_score *= FURNITURE_RISK_DISCOUNT
         details["furniture_discount"] = FURNITURE_RISK_DISCOUNT
+        furniture_discount_applied = True
+
+    details["furniture_discount_applied"] = furniture_discount_applied
     details["near_furniture"] = near_furniture
 
     if getattr(analyzer, "landing_locked", False):
@@ -2101,8 +2173,11 @@ def main():
                         cv2.putText(annotated, text, (10, y_img_box[0]), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
                         y_img_box[0] += 18
 
+                    hip_valid_txt = "有效" if details.get("hip_trend_valid") else "不足"
+                    knee_valid_txt = "有效" if details.get("knee_trend_valid") else "不足"
                     draw_img_txt(
-                        f"髋降趋势:{details.get('hip_drop_trend', 0):.3f} 膝弯趋势:{details.get('knee_bend_trend', 0):.0f}",
+                        f"髋降趋势:{details.get('hip_drop_trend', 0):.3f}({hip_valid_txt}) "
+                        f"膝弯趋势:{details.get('knee_bend_trend', 0):.0f}({knee_valid_txt})",
                         (180, 255, 180)
                     )
                     draw_img_txt(
@@ -2523,7 +2598,13 @@ def main():
                     draw_txt(f"横向化:{details.get('ratio_velocity', 0):.3f}", (255, 255, 0))
                     draw_txt(f"异常帧:{details.get('persistence', 0)}", (255, 255, 0))
                     # 新增慢速趋势调试
-                    draw_txt(f"髋降趋势:{details.get('hip_drop_trend', 0):.3f} 膝弯趋势:{details.get('knee_bend_trend', 0):.0f}", (180, 255, 180))
+                    hip_valid_txt = "有效" if details.get("hip_trend_valid") else "不足"
+                    knee_valid_txt = "有效" if details.get("knee_trend_valid") else "不足"
+                    draw_txt(
+                        f"髋降趋势:{details.get('hip_drop_trend', 0):.3f}({hip_valid_txt}) "
+                        f"膝弯趋势:{details.get('knee_bend_trend', 0):.0f}({knee_valid_txt})",
+                        (180, 255, 180)
+                    )
                     draw_txt(f"慢速:髋{details.get('slow_hip_risk', 0):.1f} 膝{details.get('slow_knee_risk', 0):.1f} 组合{details.get('slow_combo_bonus', 0):.1f}", (180, 255, 180))
                     draw_txt(f"姿态+慢速:{details.get('posture_and_slow', 0):.1f} 步态(辅助):{details.get('gait_evidence', {}).get('raw', 0):.0f}", (180, 255, 180))
 
