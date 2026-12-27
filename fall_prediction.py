@@ -445,7 +445,8 @@ STATE_LABELS = {
 
 class FrameData:
     def __init__(self, timestamp, angle, center_y, body_ratio, person_detected,
-                 frame_idx=None, knee_angle=None, center_x=None):
+                 frame_idx=None, knee_angle=None, center_x=None,
+                 left_knee_angle=None, right_knee_angle=None):
         self.timestamp = timestamp
         self.angle = angle
         self.center_y = center_y
@@ -453,8 +454,9 @@ class FrameData:
         self.person_detected = person_detected
         self.frame_idx = frame_idx
         self.knee_angle = knee_angle
+        self.left_knee_angle = left_knee_angle
+        self.right_knee_angle = right_knee_angle
         self.center_x = center_x
-
 
 class BaselineEstimator:
     def __init__(self, init_time=INIT_TIME, min_frames=INIT_MIN_FRAMES):
@@ -779,6 +781,68 @@ def calc_body_angle(kpts):
     right_angle = side_angle(rs, rh)
     return max(left_angle, right_angle)
 
+
+def calc_knee_angle_details(kpts):
+    def one_side(hip_idx, knee_idx, ankle_idx):
+        h, k, a = kpts[hip_idx], kpts[knee_idx], kpts[ankle_idx]
+
+        if (
+            h[2] < KP_CONF_THRESHOLD
+            or k[2] < KP_CONF_THRESHOLD
+            or a[2] < KP_CONF_THRESHOLD
+        ):
+            return None
+
+        v1 = (h[0] - k[0], h[1] - k[1])
+        v2 = (a[0] - k[0], a[1] - k[1])
+
+        n1 = math.hypot(*v1)
+        n2 = math.hypot(*v2)
+
+        if n1 < 1e-6 or n2 < 1e-6:
+            return None
+
+        cos_ = max(
+            -1.0,
+            min(
+                1.0,
+                (v1[0] * v2[0] + v1[1] * v2[1]) / (n1 * n2)
+            )
+        )
+
+        return math.degrees(math.acos(cos_))
+
+    left = one_side(
+        KP_LEFT_HIP,
+        KP_LEFT_KNEE,
+        KP_LEFT_ANKLE
+    )
+
+    right = one_side(
+        KP_RIGHT_HIP,
+        KP_RIGHT_KNEE,
+        KP_RIGHT_ANKLE
+    )
+
+    valid_angles = [
+        value for value in (left, right)
+        if value is not None
+    ]
+
+    combined = (
+        sum(valid_angles) / len(valid_angles)
+        if valid_angles else None
+    )
+
+    return {
+        "left": left,
+        "right": right,
+        "combined": combined
+    }
+
+
+def calc_knee_angle(kpts):
+    return calc_knee_angle_details(kpts)["combined"]
 
 def calc_knee_angle(kpts):
     def one_side(hip_idx, knee_idx, ankle_idx):
@@ -1895,6 +1959,7 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
 
     person_detected = False
     angle = center_y = body_ratio = knee_angle = center_x = None
+    left_knee_angle = right_knee_angle = None
     person_box = None
     result0 = results[0] if results else None
 
@@ -1919,7 +1984,11 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
                 angle = calc_body_angle(kpts)
                 center_y = calc_center_y(kpts, box, frame_h)
                 body_ratio = calc_body_ratio(box)
-                knee_angle = calc_knee_angle(kpts)
+                knee_details = calc_knee_angle_details(kpts)
+
+                knee_angle = knee_details["combined"]
+                left_knee_angle = knee_details["left"]
+                right_knee_angle = knee_details["right"]
                 center_x = calc_center_x(kpts, box, frame.shape[1])
                 prev_valid = (prev_frame_data is not None and prev_frame_data.person_detected
                               and prev_frame_data.angle is not None)
@@ -1939,8 +2008,18 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
         else:
             analyzer.target_box = None
 
-    frame_data = FrameData(timestamp, angle, center_y, body_ratio, person_detected,
-                           frame_idx, knee_angle=knee_angle, center_x=center_x)
+    frame_data = FrameData(
+        timestamp,
+        angle,
+        center_y,
+        body_ratio,
+        person_detected,
+        frame_idx,
+        knee_angle=knee_angle,
+        center_x=center_x,
+        left_knee_angle=left_knee_angle,
+        right_knee_angle=right_knee_angle
+    )
 
     if baseline and not baseline.ready:
         baseline.update(frame_data)
