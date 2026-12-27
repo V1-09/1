@@ -85,6 +85,12 @@ def analyze_video(video_path, fps=30):
             "angle_vel": details.get("angle_velocity", 0),
             "center_vel": details.get("center_y_velocity", 0),
             "ratio_vel": details.get("ratio_velocity", 0),
+
+            # 瞬时预测原始速度
+            "instant_angle_velocity": details.get("instant_angle_velocity", 0),
+            "instant_center_y_drop_speed": details.get("instant_center_y_drop_speed", 0),
+            "instant_ratio_velocity": details.get("instant_ratio_velocity", 0),
+
             "persistence": details.get("persistence", 0),
             "person_detected": details.get("person_lost") is False,
             "knee_angle": details.get("knee_angle"),
