@@ -1628,7 +1628,7 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
     # ===== 8. 提前预警状态保持 =====
     # 避免慢速/快速预警条件短暂消失时，
     # 状态立即从提前预警跳回异常或正常。
-    if current_state == STATE_EARLY_WARNING:
+    if current_state == STATE_EARLY_WARNING and not is_sit_or_bend:
         now_ts = analyzer._now_fn() if analyzer._now_fn else time.time()
 
         if getattr(analyzer, "low_risk_since", None) is None:
