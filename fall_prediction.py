@@ -875,7 +875,8 @@ class FurnitureDetector:
             self.last_refresh_ok = True
         except Exception as exc:
             self.last_refresh_ok = False
-            print(f"  [家具检测] 本次刷新失败，暂用缓存: {exc}")
+            self.furniture_boxes = []
+            print(f"  [家具检测] 本次刷新失败，本轮禁用家具辅助判断: {exc}")
         finally:
             self.last_refresh_call = self.calls
 
