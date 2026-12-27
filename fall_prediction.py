@@ -944,6 +944,10 @@ class TrendAnalyzer:
         # 家具正常坐卧判断历史，按时间戳统计最近1秒
         self.furniture_sit_history = deque(maxlen=90)
 
+        # 坐下保护迟滞状态
+        self.sit_protection_active = False
+        self.sit_protection_exit_since = None
+
     def add(self, frame_data):
         self.buffer.append(frame_data)
         now = self._now_fn() if self._now_fn else time.time()
@@ -1579,12 +1583,50 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
         (details or {}).get("normal_sit_lie_posture", False)
     )
 
-    is_sit_or_bend = (
+    # ===== 正常坐下保护：双阈值迟滞 =====
+
+    sit_pose_candidate = (
         has_seat_furniture
         and normal_sit_pose
         and knee_trend >= SLOW_KNEE_BEND_MIN
         and current_angle < 25
-        and current_ratio < 0.65
+    )
+
+    # 进入保护的阈值
+    SIT_ENTER_RATIO = 0.65
+
+    # 退出保护的阈值
+    SIT_EXIT_RATIO = 0.72
+
+    # 退出条件需要持续满足的时间
+    SIT_EXIT_HOLD_SECONDS = 0.5
+
+    if not sit_pose_candidate:
+        # 基础坐姿条件失效，立即解除保护
+        analyzer.sit_protection_active = False
+        analyzer.sit_protection_exit_since = None
+
+    elif not analyzer.sit_protection_active:
+        # 尚未进入保护，必须满足进入阈值
+        if current_ratio < SIT_ENTER_RATIO:
+            analyzer.sit_protection_active = True
+            analyzer.sit_protection_exit_since = None
+
+    else:
+        # 已经进入保护，允许比例在两个阈值之间波动
+        if current_ratio >= SIT_EXIT_RATIO:
+            if analyzer.sit_protection_exit_since is None:
+                analyzer.sit_protection_exit_since = now
+
+            elif now - analyzer.sit_protection_exit_since >= SIT_EXIT_HOLD_SECONDS:
+                analyzer.sit_protection_active = False
+                analyzer.sit_protection_exit_since = None
+        else:
+            analyzer.sit_protection_exit_since = None
+
+    is_sit_or_bend = (
+        sit_pose_candidate
+        and analyzer.sit_protection_active
     )
     if details is not None:
         details["is_sit_or_bend"] = is_sit_or_bend
