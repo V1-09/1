@@ -1564,9 +1564,25 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
     knee_trend = (details or {}).get("knee_bend_trend", 0) or 0
     current_ratio = (details or {}).get("current_ratio", 0) or 0
 
-    # 坐下/弯腰保护
+    # ===== 正常坐下保护 =====
+    # 必须同时满足：靠近可坐卧家具、姿态接近正常坐姿、
+    # 膝关节呈弯曲趋势，才认定为正常坐下候选。
+    furniture_categories = set(
+        (details or {}).get("furniture_categories", [])
+    )
+
+    has_seat_furniture = bool(
+        furniture_categories & SIT_LIE_FURNITURE_CLASSES
+    )
+
+    normal_sit_pose = bool(
+        (details or {}).get("normal_sit_lie_posture", False)
+    )
+
     is_sit_or_bend = (
-        knee_trend >= SLOW_KNEE_BEND_MIN
+        has_seat_furniture
+        and normal_sit_pose
+        and knee_trend >= SLOW_KNEE_BEND_MIN
         and current_angle < 25
         and current_ratio < 0.65
     )
@@ -1595,6 +1611,7 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
             persistence_seconds >= MIN_EARLY_WARNING_SECONDS
             or instant_prediction
         )
+        and not is_sit_or_bend
     )
 
     if details is not None:
@@ -1619,29 +1636,31 @@ def determine_state(risk_score, analyzer, current_state, warning_report, baselin
         analyzer.low_risk_since = None
 
     # ===== 9. 普通异常判断 =====
-    if baseline and baseline.ready and getattr(baseline, "valid", True):
-        latest_angle = analyzer.get_current_angle()
+    if not is_sit_or_bend:
 
-        if latest_angle is not None:
-            angle_offset = abs(latest_angle - baseline.baseline_angle)
+        if baseline and baseline.ready and getattr(baseline, "valid", True):
+            latest_angle = analyzer.get_current_angle()
 
-            if (
-                latest_angle >= 25
-                or (
-                    angle_offset >= 20
-                    and persistence_seconds >= 0.5
-                )
-            ):
-                return STATE_ABNORMAL
+            if latest_angle is not None:
+                angle_offset = abs(latest_angle - baseline.baseline_angle)
 
-    if (
-        risk_score >= RISK_ABNORMAL
-        and (
-            persistence_seconds >= MIN_ABNORMAL_SECONDS
-            or instant_prediction
-        )
-    ):
-        return STATE_ABNORMAL
+                if (
+                    latest_angle >= 25
+                    or (
+                        angle_offset >= 20
+                        and persistence_seconds >= 0.5
+                    )
+                ):
+                    return STATE_ABNORMAL
+
+        if (
+            risk_score >= RISK_ABNORMAL
+            and (
+                persistence_seconds >= MIN_ABNORMAL_SECONDS
+                or instant_prediction
+            )
+        ):
+            return STATE_ABNORMAL
 
     # ===== 10. 普通异常状态恢复 =====
     if current_state == STATE_ABNORMAL:
@@ -1826,19 +1845,10 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
             target_idx = select_person_index(result0, frame_h, previous_box=getattr(analyzer, "target_box", None))
         if target_idx is not None:
             kpts, box = extract_keypoints(result0, frame_h, target_idx)
-            if kpts is None and result0.boxes is not None and target_idx < len(result0.boxes):
-                box = result0.boxes.data[target_idx].cpu().numpy()[:4]
-                br = calc_body_ratio(box)
-                cy = (box[1] + box[3]) / 2.0 / max(1, frame_h)
-                if br is not None and (br > 0.9 or cy > 0.65):
-                    angle = 55.0
-                    body_ratio = br
-                    center_y = cy
-                    knee_angle = None
-                    center_x = (box[0] + box[2]) / 2.0 / max(1, frame.shape[1])
-                    person_detected = True
-                    person_box = [float(box[0]), float(box[1]), float(box[2]), float(box[3])]
-                    analyzer.target_box = person_box
+            if kpts is None:
+                # 姿态关键点缺失时，不再根据人体框虚构身体倾斜角度。
+                # 避免正常坐下、遮挡或检测抖动造成虚假的跌倒风险。
+                analyzer.target_box = None
 
             if kpts is not None:
                 if abs(CAMERA_TILT_ANGLE) >= 0.01:
