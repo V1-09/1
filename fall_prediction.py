@@ -941,6 +941,9 @@ class TrendAnalyzer:
         self.peak_risk_hold = 0.0
         self.peak_risk_time = 0.0
 
+        # 家具正常坐卧判断历史，按时间戳统计最近1秒
+        self.furniture_sit_history = deque(maxlen=90)
+
     def add(self, frame_data):
         self.buffer.append(frame_data)
         now = self._now_fn() if self._now_fn else time.time()
@@ -1386,6 +1389,11 @@ def compute_risk_score(analyzer, baseline):
         "absolute_posture_risk": absolute_posture_risk,
         "baseline_valid": bool(baseline and baseline.ready and getattr(baseline, "valid", True)),
         "baseline_angle": round(baseline.baseline_angle, 1) if baseline and baseline.ready and getattr(baseline, "valid", True) else None,
+        "baseline_center_y": (
+            round(baseline.baseline_center_y, 3)
+            if baseline and baseline.ready and getattr(baseline, "valid", True)
+            else None
+        ),
         "posture_risk": round(posture_risk, 1),
         "posture_risk_raw": round(posture_risk_raw, 1),
         "gait_risk": round(gait_risk, 1),
@@ -1877,6 +1885,7 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
     analyzer.add(frame_data)
 
     if not person_detected:
+        analyzer.furniture_sit_history.clear()
         if current_state in (STATE_HIGH_RISK, STATE_EARLY_WARNING):
             held_risk = max(getattr(analyzer, "last_valid_risk", RISK_ABNORMAL),
                             getattr(analyzer, "peak_risk_hold", 0))
@@ -1914,42 +1923,109 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
     static_fall_evidence = details.get("absolute_posture_risk", 0) >= 45
     landing_evidence = _check_landing_confirmed(analyzer, baseline)
 
-    # 趋势必须“有效且低”，窗口不足不能当“没有趋势”
+    # ===== 家具辅助判断：只有正常坐卧才允许折扣 =====
+
+    # 1. 获取趋势数据
     hip_trend_valid = details.get("hip_trend_valid", False)
     knee_trend_valid = details.get("knee_trend_valid", False)
+
     hip_trend = details.get("hip_drop_trend", 0) or 0
     knee_trend = details.get("knee_bend_trend", 0) or 0
+
     angle_vel = details.get("angle_velocity", 0) or 0
     center_vel = details.get("center_y_velocity", 0) or 0
     ratio_vel = details.get("ratio_velocity", 0) or 0
 
+    # 2. 趋势窗口必须有效，并且没有明显慢速失衡趋势
     no_slow_trend = (
-        hip_trend_valid and hip_trend < SLOW_HIP_DROP_MIN and
-        knee_trend_valid and knee_trend < SLOW_KNEE_BEND_MIN
+        hip_trend_valid
+        and knee_trend_valid
+        and hip_trend < SLOW_HIP_DROP_MIN
+        and knee_trend < SLOW_KNEE_BEND_MIN
     )
+
+    # 3. 速度同时检查正负方向，避免快速反向运动被误判为无趋势
     no_fast_trend = (
-        angle_vel < ANGLE_VEL_LOW and
-        center_vel < CENTER_Y_VEL_LOW and
-        ratio_vel < RATIO_VEL_LOW
+        abs(angle_vel) < ANGLE_VEL_LOW
+        and abs(center_vel) < CENTER_Y_VEL_LOW
+        and abs(ratio_vel) < RATIO_VEL_LOW
     )
+
+    # 4. 排除已经出现的跌倒证据
     no_alert_evidence = not (
-        landing_evidence or
-        static_fall_evidence
+        landing_evidence or static_fall_evidence
     )
+
+    # 5. 判断当前姿态是否接近正常坐卧
+    baseline_valid = details.get("baseline_valid", False)
+
+    current_angle = details.get("current_angle")
+    current_ratio = details.get("current_ratio")
+    current_center_y = details.get("current_center_y")
+
+    baseline_angle = details.get("baseline_angle")
+    baseline_center_y = details.get("baseline_center_y")
+
+    normal_sit_lie_posture = (
+        baseline_valid
+        and current_angle is not None
+        and current_ratio is not None
+        and current_center_y is not None
+        and baseline_angle is not None
+        and baseline_center_y is not None
+        and current_angle < 35
+        and abs(current_angle - baseline_angle) < 25
+        and current_ratio < 0.75
+        and (current_center_y - baseline_center_y) < 0.20
+    )
+
+    # 6. 当前帧是否满足全部安全条件
+    cond_now = (
+        sit_lie_furniture
+        and normal_sit_lie_posture
+        and no_slow_trend
+        and no_fast_trend
+        and no_alert_evidence
+        and not strong_instant
+        and not strong_trend
+    )
+
+    # 每帧都记录，包括不满足条件的帧
+    analyzer.furniture_sit_history.append(
+        (frame_data.timestamp, cond_now)
+    )
+
+    # 7. 统计最近1秒内的安全状态
+    recent_cond = [
+        (t, cond)
+        for t, cond in analyzer.furniture_sit_history
+        if frame_data.timestamp - t <= 1.0
+    ]
 
     furniture_discount_applied = False
-    if (
-        sit_lie_furniture and
-        no_slow_trend and
-        no_fast_trend and
-        no_alert_evidence and
-        not strong_instant and
-        not strong_trend
-    ):
-        risk_score *= FURNITURE_RISK_DISCOUNT
-        details["furniture_discount"] = FURNITURE_RISK_DISCOUNT
-        furniture_discount_applied = True
 
+    if len(recent_cond) >= 3:
+        time_span = recent_cond[-1][0] - recent_cond[0][0]
+
+        # 必须至少覆盖0.8秒，避免短时间采样造成误判
+        if time_span >= 0.8:
+            safe_ratio = sum(
+                1 for _, cond in recent_cond if cond
+            ) / len(recent_cond)
+
+            if safe_ratio >= 0.7:
+                risk_score *= FURNITURE_RISK_DISCOUNT
+                details["furniture_discount"] = FURNITURE_RISK_DISCOUNT
+                furniture_discount_applied = True
+
+    details["normal_sit_lie_posture"] = normal_sit_lie_posture
+    details["furniture_safe_ratio"] = (
+        round(
+            sum(1 for _, cond in recent_cond if cond) / len(recent_cond),
+            2
+        )
+        if recent_cond else 0
+    )
     details["furniture_discount_applied"] = furniture_discount_applied
     details["near_furniture"] = near_furniture
 
