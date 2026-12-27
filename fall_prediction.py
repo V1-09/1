@@ -895,34 +895,40 @@ class FurnitureDetector:
         return bool(self.near_categories(person_box, frame))
 
 
-def predict_fall_instant(curr_data, prev_data, near_furniture=False):
+def predict_fall_instant(curr_data, prev_data, sit_lie_furniture=False):
     if prev_data is None or not prev_data.person_detected:
-        return 0, STATE_NORMAL
+        return 0, 0, STATE_NORMAL
     dt = curr_data.timestamp - prev_data.timestamp
     if dt <= 0:
-        return 0, STATE_NORMAL
+        return 0, 0, STATE_NORMAL
     if any(v is None for v in (
         curr_data.angle, prev_data.angle,
         curr_data.center_y, prev_data.center_y,
         curr_data.body_ratio, prev_data.body_ratio
     )):
-        return 0, STATE_NORMAL
+        return 0, 0, STATE_NORMAL
+
     angle_velocity = abs(curr_data.angle - prev_data.angle) / dt
     center_y_drop_speed = (curr_data.center_y - prev_data.center_y) / dt
     ratio_velocity = (curr_data.body_ratio - prev_data.body_ratio) / dt
-    risk_score = 0
+
+    risk_raw = 0
     if angle_velocity > INSTANT_ANGLE_VEL:
-        risk_score += 40
+        risk_raw += 40
     if center_y_drop_speed > INSTANT_CENTER_DROP:
-        risk_score += 45
+        risk_raw += 45
     if ratio_velocity > INSTANT_RATIO_VEL:
-        risk_score += 15
-    if near_furniture:
+        risk_raw += 15
+
+    risk_score = risk_raw
+    if sit_lie_furniture:
         risk_score *= FURNITURE_RISK_DISCOUNT
     risk_score = min(risk_score, 90)
+    risk_raw = min(risk_raw, 90)
+
     if risk_score >= RISK_EARLY_WARNING:
-        return risk_score, STATE_EARLY_WARNING
-    return risk_score, STATE_NORMAL
+        return risk_raw, risk_score, STATE_EARLY_WARNING
+    return risk_raw, risk_score, STATE_NORMAL
 
 
 class TrendAnalyzer:
@@ -1894,15 +1900,16 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
 
     # 只有命中 chair/sofa/couch/bed 时，瞬时预判才折扣；
     # dining table 等不参与折扣。
-    instant_score, instant_state = predict_fall_instant(
-        frame_data, prev_frame_data, near_furniture=sit_lie_furniture
+    instant_score_raw, instant_score, instant_state = predict_fall_instant(
+        frame_data, prev_frame_data, sit_lie_furniture=sit_lie_furniture
     )
     risk_score, details = compute_risk_score(analyzer, baseline)
     details["instant_score"] = round(float(instant_score), 1)
+    details["instant_score_raw"] = round(float(instant_score_raw), 1)
     details["instant_state"] = instant_state
     details["furniture_categories"] = sorted(near_furniture_categories)
 
-    strong_instant = instant_score >= RISK_HIGH_RISK
+    strong_instant = instant_score_raw >= RISK_HIGH_RISK
     strong_trend = risk_score >= RISK_HIGH_RISK
     static_fall_evidence = details.get("absolute_posture_risk", 0) >= 45
     landing_evidence = _check_landing_confirmed(analyzer, baseline)
@@ -2608,9 +2615,11 @@ def main():
                     draw_txt(f"慢速:髋{details.get('slow_hip_risk', 0):.1f} 膝{details.get('slow_knee_risk', 0):.1f} 组合{details.get('slow_combo_bonus', 0):.1f}", (180, 255, 180))
                     draw_txt(f"姿态+慢速:{details.get('posture_and_slow', 0):.1f} 步态(辅助):{details.get('gait_evidence', {}).get('raw', 0):.0f}", (180, 255, 180))
 
-                    near_furn = details.get("near_furniture", False)
-                    if near_furn:
-                        draw_txt("家具避让生效", (0, 165, 255))
+                    if details.get("furniture_discount_applied"):
+                        draw_txt("家具折扣生效", (0, 165, 255))
+                    elif details.get("near_furniture"):
+                        cats = ",".join(details.get("furniture_categories", []))
+                        draw_txt(f"邻近家具:{cats}(未折扣)", (0, 165, 255))
                     land_ok = details.get("landing_confirmed", False)
                     if land_ok:
                         draw_txt("落地确认", (0, 0, 255))
