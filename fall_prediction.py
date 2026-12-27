@@ -2019,7 +2019,7 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
                 1 for _, cond in recent_cond if cond
             ) / len(recent_cond)
 
-            if safe_ratio >= 0.7:
+            if cond_now and safe_ratio >= 0.7:
                 risk_score *= FURNITURE_RISK_DISCOUNT
                 details["furniture_discount"] = FURNITURE_RISK_DISCOUNT
                 furniture_discount_applied = True
