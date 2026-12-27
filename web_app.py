@@ -30,6 +30,7 @@ def analyze_video(video_path, fps=30):
     report = None
     prev = None
     frames_log = []
+    knee_debug_frames = []
     i = 0
 
     src_fps = cap.get(cv2.CAP_PROP_FPS)
@@ -62,6 +63,18 @@ def analyze_video(video_path, fps=30):
         )
         prev = fd
 
+        # 仅记录视频第15秒前后1秒的膝关节诊断数据
+        if 14.5 <= sim_time <= 15.5:
+            knee_debug_frames.append({
+                "frame": i,
+                "time_sec": round(sim_time, 3),
+                "person_detected": bool(fd.person_detected),
+                "keypoint_debug": details.get("keypoint_debug"),
+                "left_knee_angle": details.get("left_knee_angle"),
+                "right_knee_angle": details.get("right_knee_angle"),
+                "combined_knee_angle": details.get("knee_angle")
+            })
+            
         annotated = results[0].plot(conf=False, labels=False) if results else frame.copy()
         state_color = (0, 0, 255) if state not in (STATE_NORMAL, STATE_RECOVERED) else (0, 255, 0)
         angle_txt = f"{details.get('current_angle', 0):.0f}" if not details.get("person_lost") else "N/A"
@@ -142,7 +155,24 @@ def analyze_video(video_path, fps=30):
         "max_risk": max((f["risk"] for f in frames_log), default=0),
         "states_seen": sorted(set(f["state"] for f in frames_log)),
     }
-    return {"frames": frames_log, "summary": summary, "video_url": f"/results/{out_name}"}
+    # 单独保存第15秒附近的膝关节诊断数据
+    debug_name = f"knee_debug_{uuid.uuid4().hex}.json"
+    debug_path = RESULT_DIR / debug_name
+
+    with open(debug_path, "w", encoding="utf-8") as f:
+        json.dump(
+            _to_native(knee_debug_frames),
+            f,
+            ensure_ascii=False,
+            indent=2
+        )
+
+    return {
+        "frames": frames_log,
+        "summary": summary,
+        "video_url": f"/results/{out_name}",
+        "knee_debug_url": f"/results/{debug_name}"
+    }
 
 
 def analyze_image(img_path):
@@ -173,6 +203,11 @@ PAGE = """
   <button type="submit">上传并分析</button>
 </form>
 <p id="summary">等待上传...</p>
+<p>
+  <a id="debugLink" style="display:none;" download>
+    下载15秒膝关节诊断数据
+  </a>
+</p>
 <img id="img" style="max-width:100%;display:none;margin-top:10px;">
 <video id="v" controls style="max-width:100%;display:none;margin-top:10px;"></video>
 <pre id="out" style="max-height:300px;overflow:auto;font-size:12px;"></pre>
@@ -185,6 +220,11 @@ document.getElementById('f').onsubmit = async (e) => {
   document.getElementById('img').style.display = 'none';
   const r = await fetch('/analyze', {method:'POST', body:fd});
   const j = await r.json();
+  if (j.knee_debug_url) {
+    const link = document.getElementById('debugLink');
+    link.href = j.knee_debug_url;
+    link.style.display = 'inline';
+  }
   if (j.video_url) {
     const v = document.getElementById('v');
     v.src = j.video_url;

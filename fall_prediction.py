@@ -1963,6 +1963,7 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
     angle = center_y = body_ratio = knee_angle = center_x = None
     left_knee_angle = right_knee_angle = None
     person_box = None
+    keypoint_debug = None
     result0 = results[0] if results else None
 
     if result0 is not None:
@@ -1991,6 +1992,37 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
                 knee_angle = knee_details["combined"]
                 left_knee_angle = knee_details["left"]
                 right_knee_angle = knee_details["right"]
+
+                # 仅用于膝关节诊断，不参与风险评分
+                def debug_point(index):
+                    return [
+                        round(float(kpts[index][0]), 2),
+                        round(float(kpts[index][1]), 2),
+                        round(float(kpts[index][2]), 3)
+                    ]
+
+                keypoint_debug = {
+                    "person_box": [
+                        round(float(v), 2) for v in box[:4]
+                    ] if box is not None else None,
+
+                    "left_leg": {
+                        "hip": debug_point(11),
+                        "knee": debug_point(13),
+                        "ankle": debug_point(15),
+                        "angle": left_knee_angle
+                    },
+
+                    "right_leg": {
+                        "hip": debug_point(12),
+                        "knee": debug_point(14),
+                        "ankle": debug_point(16),
+                        "angle": right_knee_angle
+                    },
+
+                    "combined_angle": knee_angle
+                }
+
                 center_x = calc_center_x(kpts, box, frame.shape[1])
                 prev_valid = (prev_frame_data is not None and prev_frame_data.person_detected
                               and prev_frame_data.angle is not None)
@@ -2032,6 +2064,7 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
             "init_progress": baseline.get_progress(),
             "current_angle": round(angle, 1) if angle is not None else 0,
             "person_lost": not person_detected,
+            "keypoint_debug": keypoint_debug,
         }, results, warning_report, frame_data
 
     analyzer.add(frame_data)
@@ -2046,11 +2079,13 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
                 "person_lost": True,
                 "held_risk": held_risk,
                 "current_angle": None,
+                "keypoint_debug": keypoint_debug,
             }, results, warning_report, frame_data
         return STATE_NORMAL, 0, {
             "message": "未检测到有效人体姿态",
             "person_lost": True,
             "current_angle": None,
+            "keypoint_debug": keypoint_debug,
         }, results, warning_report, frame_data
 
     near_furniture_categories = set()
@@ -2231,6 +2266,8 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
 
     analyzer.last_valid_risk = risk_score
     details["total_risk"] = round(float(risk_score), 1)
+    details["keypoint_debug"] = keypoint_debug
+
     return state, risk_score, details, results, warning_report, frame_data
 
 
