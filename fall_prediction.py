@@ -1975,7 +1975,7 @@ def process_frame(model, frame, analyzer, current_state, warning_report, baselin
         and current_angle < 35
         and abs(current_angle - baseline_angle) < 25
         and current_ratio < 0.75
-        and (current_center_y - baseline_center_y) < 0.20
+        and -0.20 < (current_center_y - baseline_center_y) < 0.20
     )
 
     # 6. 当前帧是否满足全部安全条件
