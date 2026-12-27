@@ -96,6 +96,16 @@ def analyze_video(video_path, fps=30):
             "gait_risk": details.get("gait_risk"),
             "gait_risk_raw": details.get("gait_risk_raw"),
             "person_lost": details.get("person_lost", False),
+            "is_sit_or_bend": details.get("is_sit_or_bend"),
+            "has_seat_furniture": details.get("has_seat_furniture"),
+            "normal_sit_pose": details.get("normal_sit_pose"),
+            "furniture_discount_applied": details.get("furniture_discount_applied"),
+            "furniture_safe_ratio": details.get("furniture_safe_ratio"),
+            "slow_early_triggered": details.get("slow_early_triggered"),
+            "fast_early_triggered": details.get("fast_early_triggered"),
+            "hip_drop_trend": details.get("hip_drop_trend"),
+            "knee_bend_trend": details.get("knee_bend_trend"),
+            "furniture_categories": details.get("furniture_categories"),
         })
 
 
